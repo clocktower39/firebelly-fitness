@@ -23,6 +23,21 @@
 - Backend production hardening still needs work around static serving and Socket.IO event authorization.
 - Client still lacks automated tests.
 
+## Program price recommendation (2026-10-22)
+
+Added `features/program/utils/programPricing.js` (pure, 10 tests) and a suggestion row under the
+builder's Price field: a "Use $X" button plus what the number is based on, including a warning
+when days are still empty.
+
+Manual verification still worth doing: open the builder on an existing program and confirm the
+suggestion updates as workouts are added or weeks/days changed, and that "Use $X" marks the form
+dirty so the draft autosaves.
+
+Known, pre-existing and unrelated: `yarn lint` fails on 7 errors that predate this work — 6
+`no-undef` on `self` in `public/sw.js` (service-worker globals the eslint env does not declare)
+and 1 unused eslint-disable in `features/schedule/SchedulePage.jsx`. Verified by stashing: the
+clean tree fails identically. The files touched here lint clean on their own.
+
 ## Next Best Action
 
 Pick one item from `feature_list.json` with the lowest priority number that is not passing. Work on one feature at a time and update this handoff before stopping.

@@ -6,6 +6,7 @@ import { useDispatch, useSelector } from "react-redux";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import AssignmentIndIcon from "@mui/icons-material/AssignmentInd";
 import AssignProgramDialog from "../../features/program/AssignProgramDialog";
+import { recommendProgramPrice } from "../../features/program/utils/programPricing";
 import { upsertWorkout, getExerciseList, requestClients } from "../../Redux/actions";
 import { compareRelationshipsByClientLastName } from "../../utils/clientRelationships";
 import {
@@ -341,6 +342,24 @@ export default function ProgramBuilder() {
     () => (clients || []).filter((rel) => rel.accepted).sort(compareRelationshipsByClientLastName),
     [clients]
   );
+
+  // Suggested price, recomputed as the grid fills in. Priced on workouts actually built, so the
+  // number tracks what the program holds rather than what its week x day grid claims.
+  const priceSuggestion = useMemo(
+    () =>
+      recommendProgramPrice({
+        weeks: program.weeks,
+        weeksCount: program.weeksCount,
+        daysPerWeek: program.daysPerWeek,
+      }),
+    [program.weeks, program.weeksCount, program.daysPerWeek]
+  );
+
+  const applySuggestedPrice = useCallback(() => {
+    if (priceSuggestion.price == null) return;
+    setProgram((prev) => ({ ...prev, price: priceSuggestion.price }));
+    setDirty(true);
+  }, [priceSuggestion.price]);
 
   const loadProgram = useCallback(
     async (id) => {
@@ -1069,20 +1088,43 @@ export default function ProgramBuilder() {
               multiline
               minRows={2}
             />
-            <TextField
-              label="Price (USD)"
-              type="number"
-              value={program.price ?? ""}
-              onChange={(event) => {
-                const v = event.target.value;
-                setProgram((prev) => ({ ...prev, price: v === "" ? null : Math.max(0, Number(v)) }));
-                setDirty(true);
-              }}
-              onBlur={() => saveDraft()}
-              helperText="What clients pay on your products page once published. 0 = free."
-              slotProps={{ htmlInput: { min: 0, step: 1 } }}
-              sx={{ maxWidth: 260 }}
-            />
+            <Stack spacing={0.75} sx={{ maxWidth: 260 }}>
+              <TextField
+                label="Price (USD)"
+                type="number"
+                value={program.price ?? ""}
+                onChange={(event) => {
+                  const v = event.target.value;
+                  setProgram((prev) => ({ ...prev, price: v === "" ? null : Math.max(0, Number(v)) }));
+                  setDirty(true);
+                }}
+                onBlur={() => saveDraft()}
+                helperText="What clients pay on your products page once published. 0 = free."
+                slotProps={{ htmlInput: { min: 0, step: 1 } }}
+                fullWidth
+              />
+              {priceSuggestion.price != null &&
+                (Number(program.price) === priceSuggestion.price ? (
+                  <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                    Matches the suggested price for {priceSuggestion.workouts}{" "}
+                    {priceSuggestion.workouts === 1 ? "workout" : "workouts"}.
+                  </Typography>
+                ) : (
+                  <Stack direction="row" spacing={1} sx={{ alignItems: "center", flexWrap: "wrap" }}>
+                    <Button size="small" variant="outlined" onClick={applySuggestedPrice}>
+                      Use ${priceSuggestion.price}
+                    </Button>
+                    <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                      suggested for {priceSuggestion.workouts}{" "}
+                      {priceSuggestion.workouts === 1 ? "workout" : "workouts"}
+                      {!priceSuggestion.complete &&
+                        ` — ${priceSuggestion.empty} ${
+                          priceSuggestion.empty === 1 ? "day is" : "days are"
+                        } still empty`}
+                    </Typography>
+                  </Stack>
+                ))}
+            </Stack>
           </Stack>
           <Stack spacing={1} alignItems={{ xs: "flex-start", md: "flex-end" }}>
             <Chip
