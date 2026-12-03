@@ -82,6 +82,8 @@ export default function Invoices() {
   const [selectedGroupId, setSelectedGroupId] = useState("");
   const [groups, setGroups] = useState([]);
   const [billingSummary, setBillingSummary] = useState(null);
+  const [invoiceTotals, setInvoiceTotals] = useState(null);
+  const [invoiceTotalCount, setInvoiceTotalCount] = useState(0);
   const [invoiceList, setInvoiceList] = useState([]);
   const [loadingSummary, setLoadingSummary] = useState(false);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
@@ -221,12 +223,14 @@ export default function Invoices() {
     setLoadingInvoices(true);
     setError("");
     try {
-      const data = await billingApi.listInvoices({ trainerId: user._id });
+      const data = await billingApi.listInvoices({ trainerId: user._id, limit: 500 });
       if (data.error) {
         setError(data.error);
         return;
       }
       setInvoiceList(data.invoices || []);
+      setInvoiceTotals(data.totals || null);
+      setInvoiceTotalCount(Number(data.totalCount) || 0);
     } catch (err) {
       setError(err.message || "Unable to load invoices.");
     } finally {
@@ -579,8 +583,10 @@ export default function Invoices() {
 
   const filteredClient = clients.find((c) => c.client?._id === clientFilter)?.client;
 
-  // At-a-glance totals computed from the already-loaded invoices (no extra fetch).
-  const dashboard = (() => {
+  // At-a-glance totals. The server sums these over EVERY invoice; the loaded list is capped, so
+  // summing it here under-reported "Collected" once a trainer passed the cap. The local sum is
+  // only a fallback for a server that doesn't send totals.
+  const dashboard = invoiceTotals || (() => {
     const now = dayjs();
     let outstanding = 0;
     let overdue = 0;
@@ -830,7 +836,7 @@ export default function Invoices() {
       {invoiceList.length > 0 && (
         <Grid container size={12} spacing={1}>
           {[
-            { label: `Collected (${dayjs().year()})`, value: dashboard.collectedYTD, color: "success.main" },
+            { label: `Collected (${dashboard.year || dayjs().year()})`, value: dashboard.collectedYTD, color: "success.main" },
             { label: "Outstanding", value: dashboard.outstanding, color: "text.primary" },
             { label: "Overdue", value: dashboard.overdue, color: dashboard.overdue > 0 ? "warning.main" : "text.primary" },
           ].map((stat) => (
@@ -1407,6 +1413,12 @@ export default function Invoices() {
                 </Stack>
               ) : (
                 <Stack spacing={1.5}>
+                  {invoiceTotalCount > invoiceList.length && (
+                    <Typography variant="caption" color="text.secondary">
+                      Showing the {invoiceList.length} most recent of {invoiceTotalCount} invoices.
+                      The totals above cover all of them.
+                    </Typography>
+                  )}
                   {filteredInvoices.map((invoice) => {
                     const chip = STATUS_CHIP[invoice.status] || {
                       label: invoice.status,

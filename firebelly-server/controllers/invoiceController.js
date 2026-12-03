@@ -684,6 +684,34 @@ const request_invoice = async (req, res, next) => {
   }
 };
 
+// Headline numbers for the Invoices page, over ALL of the given invoices (never a page of them).
+// VOID invoices count for nothing; a DRAFT owes nothing yet but its recorded payments still count.
+const invoiceListTotals = (invoices, tz = "UTC", now = new Date()) => {
+  let zone = tz;
+  try {
+    dayjs.tz(now, zone);
+  } catch (err) {
+    zone = "UTC";
+  }
+  const year = dayjs.tz(now, zone).year();
+  let outstanding = 0;
+  let overdue = 0;
+  let collectedYTD = 0;
+  (invoices || []).forEach((inv) => {
+    if (inv.status === "VOID") return;
+    const bal = Number(inv.balanceDue || 0);
+    if (inv.status !== "DRAFT") {
+      outstanding += bal;
+      if (bal > 0 && inv.dueAt && new Date(inv.dueAt) < now) overdue += bal;
+    }
+    (inv.payments || []).forEach((p) => {
+      if (!p.paidAt || dayjs.tz(p.paidAt, zone).year() !== year) return;
+      collectedYTD += p.type === "REFUND" ? -Number(p.amount || 0) : Number(p.amount || 0);
+    });
+  });
+  return { outstanding, overdue, collectedYTD, year, count: (invoices || []).length };
+};
+
 const list_invoices = async (req, res, next) => {
   try {
     const userId = res.locals.user._id;
@@ -720,7 +748,21 @@ const list_invoices = async (req, res, next) => {
       .limit(Math.min(Number(limit) || 100, 500))
       .lean();
 
-    return res.json({ invoices });
+    // The list is capped, so headline totals must NOT be summed from it — a trainer with more
+    // invoices than the cap saw "Collected this year" silently shrink to the newest page.
+    // Totals run over every matching invoice, with the year cut in the trainer's timezone.
+    let totals;
+    let totalCount = invoices.length;
+    if (isTrainer) {
+      const trainer = await User.findById(userId).select("timezone").lean();
+      totals = invoiceListTotals(
+        await Invoice.find(query).select("status balanceDue dueAt payments").lean(),
+        trainer?.timezone || "UTC"
+      );
+      totalCount = totals.count;
+    }
+
+    return res.json({ invoices, totals, totalCount });
   } catch (err) {
     return next(err);
   }
@@ -2355,6 +2397,7 @@ module.exports = {
   reconcile_undo,
   request_invoice,
   list_invoices,
+  invoiceListTotals,
   get_invoice,
   update_invoice_status,
   record_payment,
