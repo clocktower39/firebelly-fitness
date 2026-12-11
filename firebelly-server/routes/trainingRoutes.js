@@ -16,6 +16,9 @@ const trainingFields = {
   pilates: Joi.object().unknown(true).optional(),
   category: Joi.array().items(Joi.string().allow("")).optional(),
   training: Joi.array().items(Joi.array().items(Joi.object().unknown(true))).optional(),
+  // Explicit consent to save a lifting workout with NO exercises left (see update_training).
+  // Never persisted — it is not in TRAINING_UPDATE_FIELDS.
+  allowEmptyTraining: Joi.boolean().optional(),
   workoutFeedback: Joi.object().unknown(true).optional(),
   queuePosition: Joi.number().optional(),
   isTemplate: Joi.boolean().optional(),
@@ -56,6 +59,18 @@ const swapExerciseValidate = {
     excludeAnchor: Joi.boolean().optional(),
   }),
 };
+const addExercisesValidate = {
+  body: Joi.object({
+    anchorWorkoutId: objectId.required(),
+    programId: objectId.optional(),
+    // The circuit the exercises were added to in the anchor; later weeks get them in the same one.
+    circuitIndex: Joi.number().integer().min(0).optional(),
+    // The entries exactly as the editor built them; the controller allowlists their fields and
+    // zeroes achieved/feedback on every copy.
+    entries: Joi.array().items(Joi.object().unknown(true)).min(1).max(20).required(),
+    excludeAnchor: Joi.boolean().optional(),
+  }),
+};
 
 router.post('/training', verifyAccessToken, trainingController.get_training_by_id);
 router.post('/trainingByIds', verifyAccessToken, trainingController.get_training_by_ids);
@@ -64,6 +79,7 @@ router.post('/workouts', verifyAccessToken, trainingController.get_workouts_by_d
 router.post('/updateTraining', validate(updateTrainingValidate, {}, {}), verifyAccessToken, ensureWriteAccess, trainingController.update_training);
 router.post('/swapExerciseForward', validate(swapExerciseValidate, {}, {}), verifyAccessToken, ensureWriteAccess, trainingController.swap_exercise_forward);
 router.post('/reorderExercisesForward', verifyAccessToken, ensureWriteAccess, trainingController.reorder_exercises_forward);
+router.post('/addExercisesForward', validate(addExercisesValidate, {}, {}), verifyAccessToken, ensureWriteAccess, trainingController.add_exercises_forward);
 router.post('/createTraining', validate(createTrainingValidate, {}, {}), verifyAccessToken, ensureWriteAccess, trainingController.create_training);
 router.post('/trainingWeek', verifyAccessToken, trainingController.get_weekly_training);
 router.post('/exerciseHistory', verifyAccessToken, trainingController.get_exercise_history);

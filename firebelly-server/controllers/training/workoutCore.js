@@ -83,6 +83,30 @@ const latestCommentText = (doc, actorId) => {
   return mine[0]?.text || "";
 };
 
+// Activity logs carry their prescription in cardio/sports/yoga/pilates, not in `training`, so an
+// empty exercise list is their normal state.
+const ACTIVITY_LOG_TYPES = new Set(["Cardio", "Sports", "Yoga", "Pilates"]);
+const countEntries = (training) =>
+  (Array.isArray(training) ? training : []).reduce(
+    (n, circuit) => n + (Array.isArray(circuit) ? circuit.length : 0),
+    0
+  );
+
+// A save may only clear a lifting workout's exercise list on purpose. On 2026-11-06 a client's
+// program day arrived as `training: []` with nothing else wrong, nothing in this path objected,
+// and every exercise, cue and seeded load vanished with no trail (there is no edit history and
+// the audit log only records trainer actions). An update that would empty a workout which still
+// has exercises must now carry `allowEmptyTraining: true`, which the client sends only after the
+// user confirms removing the last one. Returns the refusal message, or null when the save is fine.
+const emptyTrainingRefusal = (existing, incoming) => {
+  if (!incoming || !Array.isArray(incoming.training)) return null;
+  if (countEntries(incoming.training) > 0 || countEntries(existing?.training) === 0) return null;
+  const resultingType = incoming.workoutType || existing?.workoutType || "Strength";
+  if (ACTIVITY_LOG_TYPES.has(resultingType)) return null;
+  if (incoming.allowEmptyTraining === true) return null;
+  return "This save would remove every exercise from the workout, so it was not applied. Remove exercises one at a time, or confirm clearing the workout.";
+};
+
 const update_training = async (req, res, next) => {
   try {
     const existing = await Training.findById(req.body._id).lean();
@@ -93,6 +117,11 @@ const update_training = async (req, res, next) => {
     const canWrite = await canWriteUserResource(res.locals.user, existing.user);
     if (!canWrite) {
       return res.status(403).json({ error: "Unauthorized access." });
+    }
+
+    const refusal = emptyTrainingRefusal(existing, req.body.training);
+    if (refusal) {
+      return res.status(400).json({ error: refusal });
     }
 
     if (req.body.training && Array.isArray(req.body.training.training)) {
@@ -927,6 +956,7 @@ const get_sports_default = async (req, res, next) => {
 module.exports = {
   create_training,
   update_training,
+  emptyTrainingRefusal,
   get_training_by_id,
   get_training_by_ids,
   get_next_workout,

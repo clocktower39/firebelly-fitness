@@ -26,7 +26,7 @@ const ALWAYS_ALLOWED = [
 const AREA_PATTERNS = {
   workouts: [
     /^\/training$/, /^\/trainingByIds$/, /^\/workouts$/, /^\/nextWorkout$/, /^\/createTraining$/, /^\/updateTraining$/,
-    /^\/swapExerciseForward$/, /^\/reorderExercisesForward$/,
+    /^\/swapExerciseForward$/, /^\/reorderExercisesForward$/, /^\/addExercisesForward$/,
     /^\/trainingWeek$/, /^\/exerciseHistory$/, /^\/exerciseProgressSummary$/, /^\/myExerciseList$/,
     /^\/sportsDefault$/,
     /^\/copyWorkoutById$/, /^\/updateWorkoutDateById$/, /^\/workoutsRange$/, /^\/trainingRangeEnd$/,
@@ -59,6 +59,7 @@ const AREA_PATTERNS = {
 const WRITE_PATTERNS = {
   workouts: [
     /^\/createTraining$/, /^\/updateTraining$/, /^\/swapExerciseForward$/, /^\/reorderExercisesForward$/,
+    /^\/addExercisesForward$/,
     /^\/copyWorkoutById$/, /^\/updateWorkoutDateById$/,
     /^\/bulkMoveCopyWorkouts$/, /^\/bulkRescheduleWorkouts$/, /^\/undoBulkMoveCopy$/,
     /^\/bulkDeleteWorkouts$/, /^\/undoBulkDelete$/,

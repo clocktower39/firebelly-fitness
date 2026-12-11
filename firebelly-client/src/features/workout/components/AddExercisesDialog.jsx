@@ -99,13 +99,16 @@ export const ExerciseListAutocomplete = ({ exerciseList, selectedExercises, setS
   );
 };
 
-const AddExercisesDialog = ({ addExerciseOpen, handleAddExerciseClose, confirmedNewExercise, confirmedWarmups, activeStep, user, weightUnit: weightUnitOverride, warmup = false, defaultSetCount = 4, }) => {
+// cascadeOffer: the workout belongs to a program, so offer to add the exercises to this spot in
+// every later workout of the same program day (the server does the cascade on confirm).
+const AddExercisesDialog = ({ addExerciseOpen, handleAddExerciseClose, confirmedNewExercise, confirmedWarmups, activeStep, user, weightUnit: weightUnitOverride, warmup = false, defaultSetCount = 4, cascadeOffer = false, }) => {
   const exerciseList = useSelector((state) => state.progress.exerciseList);
   const weightUnit = normalizeWeightUnit(weightUnitOverride || user.workoutWeightUnit);
 
   const [selectedExercises, setSelectedExercises] = useState([]);
   const [selectedExercisesSetCount, setSelectedExercisesSetCount] = useState(4);
   const [selectedHistoryByExercise, setSelectedHistoryByExercise] = useState({});
+  const [applyForward, setApplyForward] = useState(false);
   // Warm-up mode: lead the picker with warm-up-tagged movements (toggle to search everything), plus
   // a free-text custom warm-up entry for anything not in the library.
   const [showAllExercises, setShowAllExercises] = useState(false);
@@ -188,6 +191,7 @@ const AddExercisesDialog = ({ addExerciseOpen, handleAddExerciseClose, confirmed
     setCustomMeasure("time");
     setCustomAmount("5");
     setShowAllExercises(false);
+    setApplyForward(false);
   };
 
   // One Confirm for warm-up mode: gather staged customs (plus any typed-but-not-yet-added one) and
@@ -209,8 +213,10 @@ const AddExercisesDialog = ({ addExerciseOpen, handleAddExerciseClose, confirmed
         selectedExercisesSetCount,
         setSelectedExercisesSetCount,
         selectedHistoryByExercise,
-        exerciseList
+        exerciseList,
+        cascadeOffer && applyForward
       );
+      setApplyForward(false);
     }
   };
 
@@ -461,6 +467,19 @@ const AddExercisesDialog = ({ addExerciseOpen, handleAddExerciseClose, confirmed
                 </option>
               ))}
             </TextField>
+            {!warmup && cascadeOffer && (
+              <FormControlLabel
+                sx={{ mt: 0.5 }}
+                control={
+                  <Checkbox
+                    size="small"
+                    checked={applyForward}
+                    onChange={(e) => setApplyForward(e.target.checked)}
+                  />
+                }
+                label="Also add to this spot for the rest of the program"
+              />
+            )}
 
             {selectedExercises.length > 0 && (
               <List sx={{ bgcolor: "background.paper", width: "100%" }}>

@@ -19,7 +19,7 @@ import {
 import WorkoutTrainerSessionDialog from "../../Components/TrainingComponents/WorkoutTrainerSessionDialog";
 import { WorkoutOptionModalView } from "../../Components/WorkoutOptionModal";
 import AddExercisesDialog from "../../features/workout/components/AddExercisesDialog";
-import { requestTraining, updateTraining, getExerciseList } from "../../Redux/actions";
+import { requestTraining, updateTraining, getExerciseList, addExercisesForward } from "../../Redux/actions";
 import { workoutApi } from "../../api/workoutApi";
 import Loading from "../../Components/Loading";
 import CardioDetailsEditor from "../../features/workout/components/cardio/CardioDetailsEditor";
@@ -136,11 +136,20 @@ export default function Workout({ socket }) {
   const [loading, setLoading] = useState(true);
   const [workoutFeedback, setWorkoutFeedback] = useState(training?.workoutFeedback || { difficulty: 1, comments: [] });
   const [addExerciseOpen, setAddExerciseOpen] = useState(false);
+  // Result of "add to this spot for the rest of the program" — shown once, after the cascade.
+  const [cascadeNotice, setCascadeNotice] = useState({ open: false, message: "", severity: "success" });
+  const handleCascadeNoticeClose = () => setCascadeNotice((prev) => ({ ...prev, open: false }));
   const [activeStep, setActiveStep] = useState(0);
   const [nextWorkout, setNextWorkout] = useState(null);
   const [prevWorkout, setPrevWorkout] = useState(null);
   const [openTrainerSessionDialog, setOpenTrainerSessionDialog] = useState(false);
   const [workoutType, setWorkoutType] = useState(training?.workoutType || "Strength");
+  // A save the server refused (e.g. one that would wipe every exercise). Shown in a snackbar
+  // because the page otherwise just keeps the stale list and the user never learns why.
+  const [saveNotice, setSaveNotice] = useState({ open: false, message: "" });
+  const handleSaveNoticeClose = () => setSaveNotice((prev) => ({ ...prev, open: false }));
+  const countEntries = (list) =>
+    (list || []).reduce((n, circuit) => n + (Array.isArray(circuit) ? circuit.length : 0), 0);
   const [activeWorkoutWeightUnit, setActiveWorkoutWeightUnit] = useState(defaultWorkoutWeightUnit);
   const [workoutGestures, setWorkoutGestures] = useState(readWorkoutGestures);
   const weightLabelUnitToggleEnabled = Boolean(workoutGestures.tapWeightLabelToSwitchUnit);
@@ -554,7 +563,9 @@ export default function Workout({ socket }) {
 
   // Create a new exercise on the current set. Added exercises inherit the target circuit's warm-up
   // status (so adding to a warm-up circuit keeps them warm-ups). Warm-up adds go via confirmedWarmups.
-  const confirmedNewExercise = (
+  // applyForward: also add the same entries to this circuit in every later workout of this program
+  // day (server cascade, after this workout's own save).
+  const confirmedNewExercise = async (
     index,
     selectedExercises,
     setSelectedExercises,
@@ -562,28 +573,52 @@ export default function Workout({ socket }) {
     setSelectedExercisesSetCount,
     selectedHistoryByExercise,
     exerciseList,
+    applyForward = false,
   ) => {
     if (selectedExercises.length > 0) {
       const targetIsWarmup = (localTraining[index] || []).some((e) => e.isWarmup);
+      const added = [];
       const newTraining = localTraining.map((group, i) => {
         if (index === i) {
-          selectedExercises.forEach((exercise) =>
-            group.push(
-              targetIsWarmup
-                ? buildWarmupLibraryEntry(exercise)
-                : buildExerciseEntry(exercise, false, setCount, selectedHistoryByExercise, exerciseList)
-            )
-          );
+          selectedExercises.forEach((exercise) => {
+            const entry = targetIsWarmup
+              ? buildWarmupLibraryEntry(exercise)
+              : buildExerciseEntry(exercise, false, setCount, selectedHistoryByExercise, exerciseList);
+            group.push(entry);
+            if (!targetIsWarmup) added.push(entry);
+          });
         }
         return group;
       });
-      dispatch(
+      const saved = await dispatch(
         updateTraining(training._id, {
           ...training,
           category: [...trainingCategory],
           training: forSave([...newTraining]),
         })
       );
+      if (saved && applyForward && added.length) {
+        const cascadeProgramId = training.programId || searchParams.get("programId") || undefined;
+        const res = await dispatch(
+          addExercisesForward({
+            anchorWorkoutId: training._id,
+            circuitIndex: index,
+            entries: forSave([added])[0],
+            excludeAnchor: true,
+            ...(cascadeProgramId ? { programId: cascadeProgramId } : {}),
+          })
+        );
+        const n = res?.laterUpdatedCount || 0;
+        setCascadeNotice(
+          !res
+            ? { open: true, severity: "error", message: "Added here, but the later workouts could not be updated." }
+            : n > 0
+              ? { open: true, severity: "success", message: `Also added to ${n} later workout${n === 1 ? "" : "s"} on this day.` }
+              : res.consideredCount > 0
+                ? { open: true, severity: "info", message: "The later workouts on this day already have this exercise." }
+                : { open: true, severity: "info", message: "No later workouts were found for this day in the program." }
+        );
+      }
     }
     setSelectedExercises([]);
     setSelectedExercisesSetCount(4);
@@ -643,13 +678,20 @@ export default function Workout({ socket }) {
       return set;
     });
 
+    // Emptying the workout needs explicit consent on the server; the remove dialog the user
+    // just confirmed said this was the last exercise, so pass it along.
     dispatch(
       updateTraining(training._id, {
         ...training,
         category: [...trainingCategory],
         training: [...newTraining],
+        ...(countEntries(newTraining) === 0 ? { allowEmptyTraining: true } : {}),
       })
-    );
+    ).then((saved) => {
+      if (!saved) {
+        setSaveNotice({ open: true, message: "That exercise could not be removed. Reload and try again." });
+      }
+    });
   };
 
   // Swap ONE exercise entry — the exact [setIndex][exerciseIndex] slot only, never any other copy
@@ -700,7 +742,16 @@ export default function Workout({ socket }) {
         ...payload,
       })
     ).then((savedWorkout) => {
-      if (!savedWorkout) return null;
+      if (!savedWorkout) {
+        setSaveNotice({
+          open: true,
+          message:
+            countEntries(localTraining) === 0 && countEntries(training?.training) > 0
+              ? "Not saved: this would remove every exercise from the workout. Remove them one at a time if that's what you want."
+              : "The workout could not be saved. Check your connection and try again.",
+        });
+        return null;
+      }
       const workout = savedWorkout?._id ? savedWorkout : payload;
       emitWorkoutUpdate(workout);
       return workout;
@@ -817,6 +868,26 @@ export default function Workout({ socket }) {
           >
             <Alert onClose={handleCardioNoticeClose} severity={cardioNotice.severity} variant="filled">
               {cardioNotice.message}
+            </Alert>
+          </Snackbar>
+          <Snackbar
+            open={saveNotice.open}
+            autoHideDuration={6000}
+            onClose={handleSaveNoticeClose}
+            anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+          >
+            <Alert onClose={handleSaveNoticeClose} severity="error" variant="filled">
+              {saveNotice.message}
+            </Alert>
+          </Snackbar>
+          <Snackbar
+            open={cascadeNotice.open}
+            autoHideDuration={6000}
+            onClose={handleCascadeNoticeClose}
+            anchorOrigin={{ vertical: "bottom", horizontal: "center" }}
+          >
+            <Alert onClose={handleCascadeNoticeClose} severity={cascadeNotice.severity} variant="filled">
+              {cascadeNotice.message}
             </Alert>
           </Snackbar>
           {training?._id ? (
@@ -1021,6 +1092,7 @@ export default function Workout({ socket }) {
                 weightUnit={activeWorkoutWeightUnit}
                 warmup={addingWarmup}
                 defaultSetCount={inheritedSetCount}
+                cascadeOffer={Boolean(training.programId) || isProgramBuilder}
               />
               <WorkoutTrainerSessionDialog
                 open={openTrainerSessionDialog}

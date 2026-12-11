@@ -316,6 +316,25 @@ export function reorderExercisesForward(payload) {
   };
 }
 
+// Add the exercises just added to one workout to the same circuit of the same program day in
+// every later, unfinished workout. The open editor saves the anchor itself, so the server only
+// writes the later copies and the anchor is never re-hydrated here.
+export function addExercisesForward(payload) {
+  return async (dispatch) => {
+    const data = await workoutApi.addExercisesForward(payload);
+
+    if (data?.error) {
+      dispatch({ type: ERROR, error: data.error });
+      return null;
+    }
+
+    (data.workouts || [])
+      .filter((workout) => String(workout._id) !== String(payload.anchorWorkoutId))
+      .forEach((workout) => dispatch(upsertWorkout(workout)));
+    return data;
+  };
+}
+
 // Append an exercise to an existing workout as a new circuit, then save.
 export function addExerciseToWorkout({ exercise, workout, setCount = 4 }) {
   return async (dispatch) => {

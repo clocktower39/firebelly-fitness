@@ -116,14 +116,14 @@ const swap_exercise_forward = async (req, res, next) => {
         if (!anchorPos) {
           return res.status(400).json({ error: "Anchor workout is not part of this program." });
         }
+        // The SAME day slot in this and every later week — never the program's other days. A swap
+        // on Day 4 used to rewrite every later day that happened to hold the exercise (Day 1 lost
+        // its row when Day 4's was swapped), which is not what "going forward" means.
         (program.weeks || []).forEach((week, wi) => {
-          (week || []).forEach((day, di) => {
-            if (!day.workoutId) return;
-            const isLater = wi > anchorPos.wi || (wi === anchorPos.wi && di >= anchorPos.di);
-            if (!isLater) return;
-            targetIds.push(String(day.workoutId));
-            affectedMeta.set(String(day.workoutId), { weekIndex: wi, dayIndex: di });
-          });
+          const day = (week || [])[anchorPos.di];
+          if (!day?.workoutId || wi < anchorPos.wi) return;
+          targetIds.push(String(day.workoutId));
+          affectedMeta.set(String(day.workoutId), { weekIndex: wi, dayIndex: anchorPos.di });
         });
       }
     } else {
@@ -150,8 +150,14 @@ const swap_exercise_forward = async (req, res, next) => {
             $elemMatch: { $elemMatch: { exercise: new mongoose.Types.ObjectId(fromExercise) } },
           };
         }
-        const future = await Training.find(query).select("_id").lean();
-        future.forEach((d) => targetIds.push(String(d._id)));
+        // Same program day only (dayKeyOf: programDay → D<n> in the title → normalized title).
+        // The exercise may well sit on other days too — a swap is "this slot on this day, going
+        // forward", so those are left alone.
+        const future = await Training.find(query).select("_id title programDay date").lean();
+        const anchorKey = dayKeyOf(anchor);
+        future
+          .filter((d) => dayKeyOf(d) === anchorKey)
+          .forEach((d) => targetIds.push(String(d._id)));
         if (!targetIds.includes(String(anchor._id))) targetIds.push(String(anchor._id));
       }
     }
@@ -185,7 +191,13 @@ const swap_exercise_forward = async (req, res, next) => {
       .populate({ path: "training.exercise", model: "Exercise", select: "_id exerciseTitle" })
       .lean();
 
-    return res.json({ updatedCount: ops.length, affected, workouts });
+    // consideredCount: eligible later workouts on this day (so the UI can tell "none found" from
+    // "none needed the swap"); laterUpdatedCount: the rewritten ones other than the anchor.
+    const isAnchor = (id) => String(id) === String(anchorWorkoutId);
+    const consideredCount = docs.filter((d) => !d.complete && !isAnchor(d._id)).length;
+    const laterUpdatedCount = affected.filter((a) => !isAnchor(a._id)).length;
+
+    return res.json({ updatedCount: ops.length, laterUpdatedCount, consideredCount, affected, workouts });
   } catch (err) {
     return next(err);
   }
@@ -362,9 +374,135 @@ const reorder_exercises_forward = async (req, res, next) => {
   }
 };
 
+// ---- Add-exercise cascade -----------------------------------------------------------------
+//
+// "Add this to the same spot for the rest of the program": the trainer adds exercises to one
+// circuit of a workout, and the same entries are appended to that circuit in the same program
+// day of every later, unfinished workout. Each copy starts clean (nothing achieved, no feedback);
+// its prescription is the anchor's — a deload week therefore receives the full-week scheme and
+// the trainer trims it there if they want to. A target that already holds the exercise is left
+// alone, so a re-run adds nothing twice.
+const ENTRY_FIELDS = ["exercise", "customName", "exerciseType", "goals", "techniques", "coachNote", "progression"];
+const zeroList = (n) => Array.from({ length: Math.max(0, n) }, () => 0);
+const cleanEntryForCascade = (entry) => {
+  if (!entry || typeof entry !== "object") return null;
+  const exerciseId = String(entry.exercise?._id || entry.exercise || "");
+  if (!mongoose.Types.ObjectId.isValid(exerciseId)) return null;
+  const clean = {};
+  ENTRY_FIELDS.forEach((f) => {
+    if (entry[f] !== undefined) clean[f] = entry[f];
+  });
+  clean.exercise = new mongoose.Types.ObjectId(exerciseId);
+  clean.isWarmup = false;
+  const sets = Number(clean.goals?.sets) || (Array.isArray(clean.goals?.exactReps) ? clean.goals.exactReps.length : 0);
+  clean.achieved = { sets: 0, reps: zeroList(sets), weight: zeroList(sets), percent: zeroList(sets), seconds: zeroList(sets) };
+  clean.feedback = { difficulty: null, comments: [] };
+  return clean;
+};
+
+const applyAddToTraining = (training, circuitIndex, entries) => {
+  const circuits = (training || []).map((c) => (c || []).map((e) => e));
+  const present = new Set(circuits.flat().map(idOfEntry));
+  const fresh = (entries || []).filter((e) => !present.has(idOfEntry(e)));
+  if (!fresh.length) return { training: circuits, changed: 0 };
+
+  // Same circuit position when it exists; otherwise the last circuit (a later week with fewer
+  // circuits still gets the exercise, at its end). A workout with no circuits gets one.
+  let ci = Number.isInteger(circuitIndex) ? circuitIndex : circuits.length - 1;
+  if (!circuits.length) circuits.push([]);
+  if (ci < 0 || ci >= circuits.length) ci = circuits.length - 1;
+  // Never append into a warm-up circuit: fall through to the first main circuit after it.
+  if (circuits[ci].some((e) => e?.isWarmup)) {
+    const main = circuits.findIndex((c, i) => i > ci && !c.some((e) => e?.isWarmup));
+    if (main >= 0) ci = main;
+    else {
+      circuits.push([]);
+      ci = circuits.length - 1;
+    }
+  }
+  circuits[ci] = [...circuits[ci], ...fresh.map((e) => ({ ...e }))];
+  return { training: circuits, changed: fresh.length };
+};
+
+const add_exercises_forward = async (req, res, next) => {
+  try {
+    const { anchorWorkoutId, programId, circuitIndex, entries, excludeAnchor = true } = req.body;
+    if (!anchorWorkoutId || !Array.isArray(entries) || !entries.length) {
+      return res.status(400).json({ error: "anchorWorkoutId and entries are required." });
+    }
+    const cleaned = entries.map(cleanEntryForCascade).filter(Boolean);
+    if (!cleaned.length) return res.status(400).json({ error: "No valid exercise entries." });
+    const exerciseIds = [...new Set(cleaned.map((e) => String(e.exercise)))];
+    const known = await Exercise.countDocuments({ _id: { $in: exerciseIds } });
+    if (known !== exerciseIds.length) return res.status(404).json({ error: "Exercise not found." });
+
+    const anchor = await Training.findById(anchorWorkoutId).lean();
+    if (!anchor) return res.status(404).json({ error: "Workout not found." });
+    const canWrite = await canWriteUserResource(res.locals.user, anchor.user);
+    if (!canWrite) return res.status(403).json({ error: "Unauthorized access." });
+
+    const targetIds = [];
+    const affectedMeta = new Map();
+    if (anchor.isTemplate) {
+      if (!programId) return res.status(400).json({ error: "programId is required to cascade a template." });
+      const program = await Program.findOne({ _id: programId, ownerId: res.locals.user._id }).lean();
+      if (!program) return res.status(404).json({ error: "Program not found." });
+      let anchorPos = null;
+      (program.weeks || []).forEach((week, wi) => {
+        (week || []).forEach((day, di) => {
+          if (day.workoutId && String(day.workoutId) === String(anchor._id)) anchorPos = { wi, di };
+        });
+      });
+      if (!anchorPos) return res.status(400).json({ error: "Anchor workout is not part of this program." });
+      (program.weeks || []).forEach((week, wi) => {
+        const day = (week || [])[anchorPos.di];
+        if (!day?.workoutId || wi < anchorPos.wi) return;
+        targetIds.push(String(day.workoutId));
+        affectedMeta.set(String(day.workoutId), { weekIndex: wi, dayIndex: anchorPos.di });
+      });
+    } else {
+      const query = { user: anchor.user, complete: { $ne: true }, date: { $gte: anchor.date } };
+      if (anchor.programId) query.programId = anchor.programId;
+      const future = await Training.find(query).select("_id title programDay date").lean();
+      const anchorKey = cascadeDayKey(anchor);
+      future.filter((d) => cascadeDayKey(d) === anchorKey).forEach((d) => targetIds.push(String(d._id)));
+      if (!targetIds.includes(String(anchor._id))) targetIds.push(String(anchor._id));
+    }
+
+    // The editor saves the anchor itself (the add is part of its own save), so by default only
+    // the later copies are written here.
+    const writeIds = excludeAnchor ? targetIds.filter((id) => String(id) !== String(anchorWorkoutId)) : targetIds;
+    const docs = await Training.find({ _id: { $in: writeIds } }).lean();
+    const ops = [];
+    const affected = [];
+    docs.forEach((doc) => {
+      if (doc.complete) return;
+      const { training, changed } = applyAddToTraining(doc.training, circuitIndex, cleaned);
+      if (!changed) return;
+      ops.push({
+        updateOne: { filter: { _id: doc._id }, update: { $set: { training: sanitizeTrainingTechniques(training) } } },
+      });
+      affected.push({ _id: String(doc._id), date: doc.date, ...(affectedMeta.get(String(doc._id)) || {}) });
+    });
+    if (ops.length) await Training.bulkWrite(ops);
+
+    const workouts = await Training.find({ _id: { $in: affected.map((a) => a._id) } })
+      .populate({ path: "training.exercise", model: "Exercise", select: "_id exerciseTitle mediaUrl" })
+      .lean();
+    const isAnchor = (id) => String(id) === String(anchorWorkoutId);
+    const consideredCount = docs.filter((d) => !d.complete && !isAnchor(d._id)).length;
+    const laterUpdatedCount = affected.filter((a) => !isAnchor(a._id)).length;
+    return res.json({ updatedCount: ops.length, laterUpdatedCount, consideredCount, affected, workouts });
+  } catch (err) {
+    return next(err);
+  }
+};
+
 module.exports = {
   swap_exercise_forward,
   applySwapToTraining,
   reorder_exercises_forward,
   applyOrderToTraining,
+  add_exercises_forward,
+  applyAddToTraining,
 };

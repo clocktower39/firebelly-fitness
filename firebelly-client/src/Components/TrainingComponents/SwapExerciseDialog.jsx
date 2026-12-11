@@ -78,12 +78,12 @@ export default function SwapExerciseDialog({ open, onClose, currentExercise, onA
     workout?._id &&
     !submitting;
 
-  const forwardLabel = "This and all this client's later workouts";
+  const forwardLabel = "This and the client's later workouts on this day";
 
   const scopeHint =
     scope === "single"
       ? "Only this workout will change."
-      : "Also swaps this exercise in the client's future, unfinished workouts. Completed workouts are never changed.";
+      : "Also swaps this spot in the client's future, unfinished workouts of this program day. Other days that use the same exercise, and completed workouts, are never changed.";
 
   const reset = () => {
     setSelected([]);

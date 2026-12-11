@@ -75,6 +75,12 @@ export const workoutApi = {
       body: payload,
     }),
 
+  addExercisesForward: (payload) =>
+    apiFetch("/addExercisesForward", {
+      method: "POST",
+      body: payload,
+    }),
+
   updateWorkoutDateById: ({ _id, newDate, newTitle }) =>
     apiFetch("/updateWorkoutDateById", {
       method: "POST",

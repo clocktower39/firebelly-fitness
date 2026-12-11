@@ -302,6 +302,10 @@ export default function Exercise(props) {
     setConfirmDialogOpen((prev) => true);
   };
   const handleConfirmDialogClose = () => setConfirmDialogOpen((prev) => false);
+  // Removing the only remaining exercise empties the workout, which the server only allows when
+  // the user has said so — the dialog should make clear that's what they are agreeing to.
+  const isLastExerciseInWorkout =
+    (localTraining || []).reduce((n, circuit) => n + (Array.isArray(circuit) ? circuit.length : 0), 0) <= 1;
 
   const handleDeleteConfirmationSubmit = () => {
     confirmDialogData.confirmFunction(confirmDialogData.setIndex, confirmDialogData.exerciseIndex);
@@ -445,7 +449,9 @@ export default function Exercise(props) {
                     <Grid container spacing={1} sx={{ padding: "10px 0px" }}>
                       <Grid container size={12}>
                         <Typography variant="body1">
-                          Are you sure you would like to remove the exercise?
+                          {isLastExerciseInWorkout
+                            ? "This is the last exercise in the workout. Removing it leaves the workout empty."
+                            : "Are you sure you would like to remove the exercise?"}
                         </Typography>
                       </Grid>
                       <Grid container size={12} spacing={2} sx={{ justifyContent: "center" }}>

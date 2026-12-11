@@ -1299,7 +1299,7 @@ export function ModalAction(props) {
               </Grid>
               <Grid container size={12} sx={{ justifyContent: "center" }}>
                 <Button variant="contained" onClick={handleAutofillWorkout}>
-                  Confrim
+                  Confirm
                 </Button>
               </Grid>
             </Grid>
@@ -1316,7 +1316,7 @@ export function ModalAction(props) {
               </Grid>
               <Grid container size={12} sx={{ justifyContent: "center" }}>
                 <Button variant="contained" onClick={handleExport}>
-                  Confrim
+                  Confirm
                 </Button>
               </Grid>
             </Grid>

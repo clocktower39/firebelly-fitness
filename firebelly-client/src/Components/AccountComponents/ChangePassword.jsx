@@ -127,7 +127,7 @@ export default function ChangePassword() {
       type: "password",
     },
     confirmNewPassword: {
-      label: "Confrim New Password",
+      label: "Confirm New Password",
       value: "",
       error: null,
       helperText: "Please confirm your new password",
